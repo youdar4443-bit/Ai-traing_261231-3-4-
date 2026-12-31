@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Canvas } from "@react-three/fiber";
+import { Heart, Volume2, VolumeX } from "lucide-react";
+import { createGame, startGame, MAX_HP, MAX_LEVEL, type GameEvent, type GameState } from "./sim/game";
+import { Scene, type HudState, type SceneInput } from "./scene/Scene";
+import { initAudio, playEvent, setMuted, startMusic } from "./audio/audio";
+
+const BEST_KEY = "block-shooter-best";
+
+export function Game() {
+  const wrapper = useRef<HTMLDivElement>(null);
+  const game = useRef<GameState>(createGame());
+  const input = useRef<SceneInput>({ axis: 0, pointer: null, jump: false });
+  const held = useRef(new Set<string>());
+  const [hud, setHud] = useState<HudState>({ status: "menu", score: 0, hp: MAX_HP, level: 1, power: 0, need: 2, wave: 1 });
+  const [best, setBest] = useState(0);
+  const [mute, setMute] = useState(false);
+
+  useEffect(() => {
+    setBest(Number(localStorage.getItem(BEST_KEY) ?? 0) || 0);
+  }, []);
+
+  useEffect(() => {
+    if (hud.status === "over" && hud.score > best) {
+      setBest(hud.score);
+      localStorage.setItem(BEST_KEY, String(hud.score));
+    }
+  }, [hud.status, hud.score, best]);
+
+  const start = useCallback(() => {
+    initAudio();
+    startMusic();
+    startGame(game.current, Date.now());
+  }, []);
+
+  useEffect(() => {
+    const keys = ["ArrowLeft", "ArrowRight", "KeyA", "KeyD"];
+    const update = () => {
+      const h = held.current;
+      const left = h.has("ArrowLeft") || h.has("KeyA");
+      const right = h.has("ArrowRight") || h.has("KeyD");
+      input.current.axis = (right ? 1 : 0) - (left ? 1 : 0);
+    };
+    const down = (e: KeyboardEvent) => {
+      if (keys.includes(e.code)) {
+        e.preventDefault();
+        held.current.add(e.code);
+        input.current.pointer = null;
+        update();
+      } else if (e.code === "Space" || e.code === "Enter") {
+        e.preventDefault();
+        if (game.current.status !== "playing") start();
+        else if (e.code === "Space") input.current.jump = true;
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      held.current.delete(e.code);
+      update();
+    };
+    const blur = () => {
+      held.current.clear();
+      update();
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+    };
+  }, [start]);
+
+  const pointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.type === "pointerup" || e.type === "pointercancel" || e.type === "pointerleave") {
+      input.current.pointer = null;
+      return;
+    }
+    if (e.type === "pointermove" && e.buttons === 0 && e.pointerType === "mouse") return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    input.current.pointer = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
+  };
+
+  const onEvent = useCallback((e: GameEvent) => playEvent(e), []);
+  const onReady = useCallback(() => {
+    if (wrapper.current) wrapper.current.dataset["sceneReady"] = "1";
+  }, []);
+
+  return (
+    <div ref={wrapper} className="fixed inset-0 touch-none overflow-hidden bg-background font-display select-none">
+      <div
+        className="absolute inset-0"
+        onPointerDown={pointer}
+        onPointerMove={pointer}
+        onPointerUp={pointer}
+        onPointerCancel={pointer}
+        onPointerLeave={pointer}
+      >
+        <Canvas shadows dpr={[1, 1.5]} camera={{ fov: 50, near: 1, far: 100, position: [0, 8, 10] }}>
+          <Scene game={game} input={input} onHud={setHud} onEvent={onEvent} onReady={onReady} />
+        </Canvas>
+      </div>
+
+      {/* HUD */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3 sm:p-4">
+        <div className="brick-panel px-3 py-2">
+          <div className="text-xs text-muted-foreground">점수</div>
+          <div className="text-2xl leading-none tabular-nums" data-testid="score">{hud.score}</div>
+          <div className="mt-1 text-xs text-muted-foreground">웨이브 {hud.wave}</div>
+        </div>
+        <div className="flex flex-col items-end gap-2">
+          <div className="brick-panel flex items-center gap-1 px-3 py-2" aria-label={`체력 ${hud.hp}/${MAX_HP}`}>
+            {Array.from({ length: MAX_HP }, (_, i) => (
+              <Heart key={i} className={i < hud.hp ? "size-5 fill-primary text-primary" : "size-5 text-border"} />
+            ))}
+          </div>
+          <div className="brick-panel px-3 py-2">
+            <div className="flex items-center gap-2">
+              <span key={hud.level} className="level-pop text-lg leading-none">Lv.{hud.level}</span>
+              <div className="flex gap-0.5">
+                {Array.from({ length: MAX_LEVEL }, (_, i) => (
+                  <span key={i} className={i < hud.level ? "h-3 w-2 rounded-xs bg-accent" : "h-3 w-2 rounded-xs bg-muted"} />
+                ))}
+              </div>
+            </div>
+            <div className="mt-1 text-right text-xs text-muted-foreground" data-testid="growth">
+              {hud.level < MAX_LEVEL ? `노란 블록 ${hud.power}/${hud.need}` : "최대 성장"}
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label={mute ? "소리 켜기" : "소리 끄기"}
+            onClick={() => {
+              setMute(!mute);
+              setMuted(!mute);
+            }}
+            className="brick-panel pointer-events-auto grid size-10 place-items-center"
+          >
+            {mute ? <VolumeX className="size-5" /> : <Volume2 className="size-5" />}
+          </button>
+        </div>
+      </div>
+
+      {hud.status === "playing" && (
+        <button
+          type="button"
+          onPointerDown={() => {
+            input.current.jump = true;
+          }}
+          className="absolute right-4 bottom-16 size-20 rounded-full border-4 border-foreground bg-accent text-xl text-accent-foreground shadow-[0_5px_0_var(--foreground)] active:translate-y-1 active:shadow-none"
+        >
+          점프
+        </button>
+      )}
+
+      {hud.status !== "playing" && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+          <div className="brick-panel pointer-events-auto w-full max-w-sm p-6 text-center">
+            {hud.status === "menu" ? (
+              <>
+                <h1 className="text-5xl text-primary">블록 슈터</h1>
+                <p className="mt-2 text-muted-foreground">몰려오는 블록 악당을 막아라!</p>
+                <ul className="mt-4 space-y-1 text-left text-sm">
+                  <li>← → 또는 A D 키, 화면 드래그로 좌우 이동</li>
+                  <li>총은 자동으로 발사돼요</li>
+                  <li>고양이 악당은 총이 안 통해요. 스페이스바로 점프!</li>
+                  <li>노란 블록을 여러 개 모으면 캐릭터가 성장해요</li>
+                  <li>악당을 놓쳐 부딪히면 성장 단계가 내려가요</li>
+                  <li>하트를 먹으면 체력이 회복돼요</li>
+                </ul>
+              </>
+            ) : (
+              <>
+                <h1 className="text-5xl text-primary">게임 오버</h1>
+                <p className="mt-3 text-lg">점수 <span className="text-3xl tabular-nums">{hud.score}</span></p>
+                <p className="text-sm text-muted-foreground">최고 점수 {Math.max(best, hud.score)} · 웨이브 {hud.wave}</p>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={start}
+              className="mt-5 w-full rounded-xl border-4 border-foreground bg-accent px-6 py-3 text-2xl text-accent-foreground shadow-[0_5px_0_var(--foreground)] transition-transform active:translate-y-1 active:shadow-none"
+            >
+              {hud.status === "menu" ? "게임 시작" : "다시 하기"}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
